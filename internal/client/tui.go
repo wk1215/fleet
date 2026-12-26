@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -177,7 +176,7 @@ func (t *tui) start() error {
 			// Swallow terminal signals; ssh owns them while it runs.
 		}
 	}()
-	go readKeys(bufio.NewReaderSize(os.Stdin, 4096), t.keys, t.done, &t.paused)
+	go readKeys(t.keys, t.done, &t.paused)
 	return nil
 }
 
@@ -462,6 +461,10 @@ func (t *tui) handleKey(k Key) {
 	case modeHelp:
 		t.mode = modeNormal
 	case modeDetail:
+		if k.isRune('y') {
+			t.copySSHFor(t.detailHost())
+			return
+		}
 		t.mode = modeNormal
 	case modeConfirm:
 		if k.Type == keyRune && (k.Rune == 'y' || k.Rune == 'Y') {
@@ -537,6 +540,8 @@ func (t *tui) handleNormalKey(k Key) {
 			}
 		case 'x':
 			t.askDelete()
+		case 'y':
+			t.copySSHFor(t.selectedHost())
 		case 's':
 			t.cycleSort()
 		case 'r':
@@ -553,6 +558,10 @@ func (t *tui) handleNormalKey(k Key) {
 }
 
 func (t *tui) handleFilterKey(k Key) {
+	if k.Type == keyCtrl && k.Ctrl == 22 {
+		t.pasteClipboard()
+		return
+	}
 	submit, cancel := t.input.handleKey(k)
 	if cancel {
 		t.filter = ""
@@ -583,6 +592,10 @@ func (t *tui) startInput(prompt, hint, action string) {
 }
 
 func (t *tui) handleInputKey(k Key) {
+	if k.Type == keyCtrl && k.Ctrl == 22 {
+		t.pasteClipboard()
+		return
+	}
 	submit, cancel := t.input.handleKey(k)
 	if cancel {
 		t.mode = modeNormal
@@ -595,6 +608,46 @@ func (t *tui) handleInputKey(k Key) {
 		t.mode = modeNormal
 		t.doTransfer(action, value)
 	}
+}
+
+func (t *tui) pasteClipboard() {
+	s, err := readClipboard()
+	if err != nil {
+		t.setErr("读取剪贴板失败: " + err.Error() + "（可用终端粘贴快捷键 Ctrl+Shift+V）")
+		return
+	}
+	s = cleanPaste(s)
+	if s == "" {
+		t.setStatus("剪贴板为空")
+		return
+	}
+	switch t.mode {
+	case modeFilter:
+		t.input.insert(s)
+		t.filter = t.input.text()
+		t.cursor = 0
+		t.top = 0
+	case modeInput:
+		t.input.insert(s)
+	case modeForm:
+		if t.form != nil {
+			t.form.insert(s)
+		}
+	}
+	t.setStatus("已粘贴")
+}
+
+func (t *tui) copySSHFor(hs *hostState) {
+	if hs == nil {
+		t.setErr("没有选中的主机")
+		return
+	}
+	cmd := DescribeSSH(t.cfg, &hs.host)
+	if err := copyToClipboard(cmd); err != nil {
+		t.setErr("复制失败: " + err.Error())
+		return
+	}
+	t.setStatus("已复制: " + cmd)
 }
 
 func (t *tui) sshSelected() {
@@ -779,24 +832,24 @@ func (t *tui) openForm(idx int) {
 		f.title = "编辑主机 " + h.Name
 		f.original = h
 		f.fields = []formField{
-			{label: "名称", value: []rune(h.Name), hint: "唯一标识，如 home"},
-			{label: "地址", value: []rune(h.Addr), hint: "agent 地址，如 192.168.1.10:7443"},
-			{label: "令牌", value: []rune(h.Token), hint: "agent 安装时打印的 token"},
-			{label: "SSH 用户", value: []rune(h.SSHUser), hint: "留空则使用当前用户名"},
-			{label: "SSH 端口", value: []rune(strconv.Itoa(h.SSHPort)), hint: "默认 22"},
-			{label: "SSH 私钥", value: []rune(h.SSHKey), hint: "可选，如 ~/.ssh/id_ed25519"},
-			{label: "备注", value: []rune(h.Note), hint: "可选"},
+			newFormField("名称", h.Name, "唯一标识，如 home"),
+			newFormField("地址", h.Addr, "agent 地址，如 192.168.1.10:7443"),
+			newFormField("令牌", h.Token, "agent 安装时打印的 token"),
+			newFormField("SSH 用户", h.SSHUser, "留空则使用当前用户名"),
+			newFormField("SSH 端口", strconv.Itoa(h.SSHPort), "默认 22"),
+			newFormField("SSH 私钥", h.SSHKey, "可选，如 ~/.ssh/id_ed25519"),
+			newFormField("备注", h.Note, "可选"),
 		}
 	} else {
 		f.title = "添加主机"
 		f.fields = []formField{
-			{label: "名称", hint: "唯一标识，如 home"},
-			{label: "地址", hint: "agent 地址，如 192.168.1.10:7443"},
-			{label: "令牌", hint: "agent 安装时打印的 token"},
-			{label: "SSH 用户", hint: "留空则使用当前用户名"},
-			{label: "SSH 端口", value: []rune("22"), hint: "默认 22"},
-			{label: "SSH 私钥", hint: "可选，如 ~/.ssh/id_ed25519"},
-			{label: "备注", hint: "可选"},
+			newFormField("名称", "", "唯一标识，如 home"),
+			newFormField("地址", "", "agent 地址，如 192.168.1.10:7443"),
+			newFormField("令牌", "", "agent 安装时打印的 token"),
+			newFormField("SSH 用户", "", "留空则使用当前用户名"),
+			newFormField("SSH 端口", "22", "默认 22"),
+			newFormField("SSH 私钥", "", "可选，如 ~/.ssh/id_ed25519"),
+			newFormField("备注", "", "可选"),
 		}
 	}
 	t.form = f
@@ -806,6 +859,10 @@ func (t *tui) openForm(idx int) {
 func (t *tui) handleFormKey(k Key) {
 	if t.form == nil {
 		t.mode = modeNormal
+		return
+	}
+	if k.Type == keyCtrl && k.Ctrl == 22 {
+		t.pasteClipboard()
 		return
 	}
 	submit, cancel := t.form.handleKey(k)

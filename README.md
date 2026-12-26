@@ -175,6 +175,9 @@ fleet cp home:/var/log/syslog ./      # 下载
 | `↑` `↓` / `j` `k` | 移动 |
 | `PgUp` `PgDn` / `g` `G` | 翻页 / 首尾 |
 | `Enter` | SSH 登录（退出后自动回到 TUI） |
+| `←` `→` / `Home` `End` | 在输入框/表单中移动光标 |
+| `Ctrl+V` | 从系统剪贴板粘贴（终端粘贴快捷键也可用） |
+| `y` | 复制选中主机的 SSH 命令到剪贴板 |
 | `i` | 详情（系统、负载、内存、磁盘、IP、指纹、SSH 命令） |
 | `u` | 上传：`本地路径 [-> 远程路径]`，默认 `~/` |
 | `d` | 下载：`远程路径 [-> 本地路径]`，默认 `~/Downloads` |
@@ -184,6 +187,8 @@ fleet cp home:/var/log/syslog ./      # 下载
 | `/` | 过滤（名称/地址/标签/备注），`Esc` 清除 |
 | `?` | 帮助 |
 | `q` / `Ctrl+C` | 退出 |
+
+上传/下载路径和添加主机表单都支持粘贴：终端的 `Ctrl+Shift+V` / `Cmd+V` 会以 bracketed paste 发送，也可以直接按 `Ctrl+V` 读取系统剪贴板。输入框显示真实终端光标，支持 `←/→`、`Home/End`、`Delete`、`Ctrl+U`、`Ctrl+W` 编辑；`Tab` / `Shift+Tab` 切换表单字段。
 
 ## CLI
 

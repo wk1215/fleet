@@ -207,6 +207,9 @@ func (t *tui) render() {
 		b.WriteString("\x1b[0m\x1b[K")
 	}
 	b.WriteString("\x1b[?2026l")
+	if row, col, ok := t.cursorPos(); ok {
+		fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", row, col)
+	}
 	os.Stdout.WriteString(b.String())
 }
 
@@ -477,31 +480,129 @@ func (t *tui) bottomLine() line {
 	return line{}.add(fmt.Sprintf(" 上次刷新 %s · %s", age, state), stDim)
 }
 
-func (t *tui) inputCells() line {
+const (
+	formLabelW  = 10
+	formPrefixW = 2 + formLabelW + 2
+)
+
+// inputView returns the visible slice of the active input line, keeping the
+// cursor inside the available width.
+func (t *tui) inputView() (prompt string, val []rune, cur int, hint string) {
 	in := t.input
 	promptW := DisplayWidth(in.prompt)
-	avail := t.width - promptW - 3
+	avail := t.width - promptW - 2
 	if avail < 4 {
 		avail = 4
 	}
-	val := in.value
-	cur := in.cursor
-	for len(val) > 0 && DisplayWidth(string(val)) > avail {
-		val = val[1:]
+	val = in.value
+	cur = in.cursor
+	if cur < 0 {
+		cur = 0
+	}
+	if cur > len(val) {
+		cur = len(val)
+	}
+	width := DisplayWidth(string(val))
+	for width > avail && len(val) > 0 {
 		if cur > 0 {
+			width -= RuneWidth(val[0])
+			val = val[1:]
 			cur--
+		} else {
+			width -= RuneWidth(val[len(val)-1])
+			val = val[:len(val)-1]
 		}
 	}
-	l := line{}.add(in.prompt, stCyan)
-	if cur >= len(val) {
-		l = l.add(string(val), stPlain).add("▏", stBold)
-	} else {
-		l = l.add(string(val[:cur]), stPlain).add("▏", stBold).add(string(val[cur:]), stPlain)
-	}
-	if in.hint != "" && promptW+DisplayWidth(string(val))+3+DisplayWidth(in.hint) < t.width {
-		l = l.add("  "+in.hint, stGray)
+	return in.prompt, val, cur, in.hint
+}
+
+func (t *tui) inputCells() line {
+	prompt, val, cur, hint := t.inputView()
+	l := line{}.add(prompt, stCyan)
+	l = l.add(string(val[:cur]), stPlain).add(string(val[cur:]), stPlain)
+	if hint != "" && DisplayWidth(prompt)+DisplayWidth(string(val))+3+DisplayWidth(hint) < t.width {
+		l = l.add("  "+hint, stGray)
 	}
 	return l
+}
+
+// formFieldView trims a form field to the available width. For the active
+// field it scrolls from the left so the cursor stays visible.
+func (t *tui) formFieldView(fld *formField, active bool) ([]rune, int) {
+	avail := t.width - formPrefixW - 2
+	if avail < 4 {
+		avail = 4
+	}
+	val := fld.value
+	cur := fld.cursor
+	if cur < 0 {
+		cur = 0
+	}
+	if cur > len(val) {
+		cur = len(val)
+	}
+	width := DisplayWidth(string(val))
+	if !active {
+		for width > avail && len(val) > 0 {
+			width -= RuneWidth(val[len(val)-1])
+			val = val[:len(val)-1]
+		}
+		return val, cur
+	}
+	for width > avail && len(val) > 0 {
+		if cur > 0 {
+			width -= RuneWidth(val[0])
+			val = val[1:]
+			cur--
+		} else {
+			width -= RuneWidth(val[len(val)-1])
+			val = val[:len(val)-1]
+		}
+	}
+	return val, cur
+}
+
+// cursorPos returns the terminal position (1-based) of the text cursor for
+// input and form modes.
+func (t *tui) cursorPos() (int, int, bool) {
+	if t.height < 6 {
+		return 0, 0, false
+	}
+	switch t.mode {
+	case modeFilter, modeInput:
+		prompt, val, cur, _ := t.inputView()
+		col := 1 + DisplayWidth(prompt) + DisplayWidth(string(val[:cur]))
+		if col > t.width {
+			col = t.width
+		}
+		if col < 1 {
+			col = 1
+		}
+		row := t.height - 1
+		if row < 1 {
+			return 0, 0, false
+		}
+		return row, col, true
+	case modeForm:
+		f := t.form
+		if f == nil || len(f.fields) == 0 {
+			return 0, 0, false
+		}
+		val, cur := t.formFieldView(&f.fields[f.idx], true)
+		row := 5 + f.idx
+		if row < 1 || row > t.height-2 {
+			return 0, 0, false
+		}
+		col := 1 + formPrefixW + DisplayWidth(string(val[:cur]))
+		if col > t.width {
+			col = t.width
+		}
+		if col < 1 {
+			col = 1
+		}
+		return row, col, true
+	}
+	return 0, 0, false
 }
 
 func (t *tui) xferCells() line {
@@ -538,17 +639,19 @@ func (t *tui) footerLine() line {
 	case modeHelp, modeDetail:
 		hints = []string{"任意键 返回"}
 	case modeForm:
-		hints = []string{"Tab/↑↓ 切换字段", "Enter 下一个/保存", "Ctrl+U 清空", "Esc 取消"}
+		hints = []string{"Tab 切换", "←→ 光标", "Enter 保存", "Ctrl+V 粘贴", "Esc 取消"}
 	case modeConfirm:
 		hints = []string{"y 确认", "其他键 取消"}
 	case modeFilter:
-		hints = []string{"Enter 保留过滤", "Esc 清除过滤", "Ctrl+U 清空"}
+		hints = []string{"Enter 保留", "←→ 光标", "Ctrl+V 粘贴", "Esc 清除"}
 	case modeInput:
-		hints = []string{"Enter 开始", "Esc 取消", "Ctrl+U 清空"}
+		hints = []string{"Enter 开始", "←→ 光标", "Ctrl+V 粘贴", "Esc 取消"}
 	default:
 		switch {
-		case t.width >= 122:
-			hints = []string{"↑↓ 选择", "Enter 登录", "i 详情", "u 上传", "d 下载", "a 添加", "e 编辑", "x 删除", "s 排序", "r 刷新", "/ 过滤", "? 帮助", "q 退出"}
+		case t.width >= 132:
+			hints = []string{"↑↓ 选择", "Enter 登录", "i 详情", "u 上传", "d 下载", "a 添加", "e 编辑", "x 删除", "s 排序", "r 刷新", "/ 过滤", "y 复制", "? 帮助", "q 退出"}
+		case t.width >= 126:
+			hints = []string{"↑↓", "Enter 登录", "i 详情", "u 上传", "d 下载", "a 添加", "e 编辑", "x 删除", "s 排序", "r 刷新", "/ 过滤", "y 复制", "? 帮助", "q 退出"}
 		case t.width >= 117:
 			hints = []string{"↑↓", "Enter 登录", "i 详情", "u 上传", "d 下载", "a 添加", "e 编辑", "x 删除", "s 排序", "r 刷新", "/ 过滤", "? 帮助", "q 退出"}
 		case t.width >= 72:
@@ -572,6 +675,9 @@ func (t *tui) helpLines() []line {
 		{"↑ ↓ / j k", "移动选择"},
 		{"PgUp PgDn / g G", "翻页 / 跳到首尾"},
 		{"Enter", "SSH 登录选中的主机（复用 ControlMaster，秒开）"},
+		{"← → / Home End", "在输入框/表单中移动光标"},
+		{"Ctrl+V", "从系统剪贴板粘贴（终端粘贴快捷键也可用）"},
+		{"y", "复制选中主机的 SSH 命令到剪贴板"},
 		{"i", "查看主机详情"},
 		{"u", "上传文件：本地路径 [-> 远程路径]"},
 		{"d", "下载文件：远程路径 [-> 本地路径]"},
@@ -679,19 +785,19 @@ func (t *tui) formLines() []line {
 		return nil
 	}
 	lines := []line{line{}.add("", stPlain), line{}.add("  "+f.title, stTitle), line{}.add("", stPlain)}
-	const labelW = 10
-	for i, fld := range f.fields {
-		val := string(fld.value)
+	for i := range f.fields {
+		fld := &f.fields[i]
 		active := i == f.idx
+		val, _ := t.formFieldView(fld, active)
 		labelSt := stGray
 		if active {
 			labelSt = stCyan
 		}
-		l := line{}.add("  "+PadRight(fld.label, labelW), labelSt)
+		l := line{}.add("  "+PadRight(fld.label, formLabelW), labelSt)
 		if active {
-			l = l.add("▸ ", stCyan).add(val, stBold).add("▏", stBold)
+			l = l.add("▸ ", stCyan).add(string(val), stBold)
 		} else {
-			l = l.add("  "+val, stPlain)
+			l = l.add("  "+string(val), stPlain)
 		}
 		lines = append(lines, l)
 	}

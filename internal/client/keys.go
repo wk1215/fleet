@@ -1,9 +1,7 @@
 package client
 
 import (
-	"bufio"
 	"bytes"
-	"io"
 	"os"
 	"sync/atomic"
 	"time"
@@ -32,6 +30,12 @@ const (
 	keyPaste
 )
 
+const (
+	pasteStartSeq = "\x1b[200~"
+	pasteEndSeq   = "\x1b[201~"
+	maxPasteBytes = 1 << 20
+)
+
 // Key is one decoded terminal input event.
 type Key struct {
 	Type  keyType
@@ -44,8 +48,29 @@ func (k Key) isRune(r rune) bool { return k.Type == keyRune && k.Rune == r }
 
 // readKeys decodes terminal bytes into key events. While paused is set the
 // reader stops touching stdin so a child ssh process can own the terminal.
-func readKeys(br *bufio.Reader, out chan<- Key, done <-chan struct{}, paused *atomic.Bool) {
+func readKeys(out chan<- Key, done <-chan struct{}, paused *atomic.Bool) {
 	fd := int(os.Stdin.Fd())
+	var buf []byte
+	more := func(timeout time.Duration) []byte {
+		if paused.Load() {
+			return nil
+		}
+		if !waitReadable(fd, timeout) {
+			return nil
+		}
+		if paused.Load() {
+			return nil
+		}
+		tmp := make([]byte, 8192)
+		n, err := os.Stdin.Read(tmp)
+		if n > 0 {
+			buf = append(buf, tmp[:n]...)
+		}
+		if err != nil || n == 0 {
+			return nil
+		}
+		return buf
+	}
 	emit := func(k Key) bool {
 		select {
 		case out <- k:
@@ -61,83 +86,146 @@ func readKeys(br *bufio.Reader, out chan<- Key, done <-chan struct{}, paused *at
 		default:
 		}
 		if paused.Load() {
+			buf = buf[:0]
 			time.Sleep(15 * time.Millisecond)
 			continue
 		}
-		if br.Buffered() == 0 && !waitReadable(fd, 30*time.Millisecond) {
+		if len(buf) == 0 && more(30*time.Millisecond) == nil {
 			continue
 		}
-		b, err := br.ReadByte()
-		if err != nil {
+		k, consumed, ok := decodeKey(buf, more, func() bool { return paused.Load() })
+		if consumed > 0 {
+			buf = buf[consumed:]
+		}
+		if ok && !emit(k) {
 			return
 		}
+	}
+}
+
+// decodeKey decodes one event from b. more appends newly read bytes to the
+// caller's buffer and returns the complete buffer (nil on timeout/EOF). It
+// returns the key, the number of consumed bytes, and whether a key should be
+// emitted. Incomplete sequences wait briefly for the rest of the bytes.
+func decodeKey(b []byte, more func(time.Duration) []byte, paused func() bool) (Key, int, bool) {
+	for {
+		if len(b) == 0 {
+			return Key{}, 0, false
+		}
+		if paused() {
+			return Key{}, 0, false
+		}
 		switch {
-		case b == 0x1b:
-			if br.Buffered() == 0 {
-				// Distinguish a lone ESC from a slow escape sequence.
-				time.Sleep(12 * time.Millisecond)
-			}
-			n := br.Buffered()
-			if n == 0 {
-				if !emit(Key{Type: keyEsc}) {
-					return
+		case b[0] == 0x1b:
+			// Lone ESC or a split bracketed-paste start.
+			if len(b) == 1 {
+				if nb := more(15 * time.Millisecond); nb != nil {
+					b = nb
+					continue
 				}
-				continue
+				return Key{Type: keyEsc}, 1, true
 			}
-			buf := make([]byte, n)
-			if _, err := io.ReadFull(br, buf); err != nil {
-				return
-			}
-			if bytes.HasPrefix(buf, []byte("[200~")) {
-				// Bracketed paste: ESC [ 200 ~ ... ESC [ 201 ~
-				text, ok := readPaste(br)
-				if !ok {
-					return
+			if len(b) < len(pasteStartSeq) && bytes.HasPrefix([]byte(pasteStartSeq), b) {
+				if nb := more(20 * time.Millisecond); nb != nil {
+					b = nb
+					continue
 				}
-				if !emit(Key{Type: keyPaste, Paste: text}) {
-					return
+				return Key{}, len(b), false
+			}
+			if bytes.HasPrefix(b, []byte(pasteStartSeq)) {
+				return decodePaste(b, more, paused)
+			}
+			switch b[1] {
+			case '[':
+				i := 2
+				for i < len(b) && !(b[i] >= 0x40 && b[i] <= 0x7e) {
+					i++
 				}
-				continue
-			}
-			if k, ok := parseEscape(buf); ok {
-				if !emit(k) {
-					return
+				if i >= len(b) {
+					if nb := more(30 * time.Millisecond); nb != nil {
+						b = nb
+						continue
+					}
+					return Key{}, len(b), false
 				}
+				if k, ok := parseEscape(b[1 : i+1]); ok {
+					return k, i + 1, true
+				}
+				return Key{}, i + 1, false
+			case 'O':
+				if len(b) < 3 {
+					if nb := more(20 * time.Millisecond); nb != nil {
+						b = nb
+						continue
+					}
+					return Key{}, len(b), false
+				}
+				if k, ok := parseEscape(b[1:3]); ok {
+					return k, 3, true
+				}
+				return Key{}, 3, false
+			default:
+				// Alt+key: swallow both bytes rather than inserting junk.
+				return Key{}, 2, false
 			}
-		case b == '\r' || b == '\n':
-			if !emit(Key{Type: keyEnter}) {
-				return
-			}
-		case b == '\t':
-			if !emit(Key{Type: keyTab}) {
-				return
-			}
-		case b == 127 || b == 8:
-			if !emit(Key{Type: keyBackspace}) {
-				return
-			}
-		case b < 32:
-			if !emit(Key{Type: keyCtrl, Ctrl: b}) {
-				return
-			}
-		case b < 0x80:
-			if !emit(Key{Type: keyRune, Rune: rune(b)}) {
-				return
-			}
+		case b[0] == '\r' || b[0] == '\n':
+			return Key{Type: keyEnter}, 1, true
+		case b[0] == '\t':
+			return Key{Type: keyTab}, 1, true
+		case b[0] == 127 || b[0] == 8:
+			return Key{Type: keyBackspace}, 1, true
+		case b[0] < 32:
+			return Key{Type: keyCtrl, Ctrl: b[0]}, 1, true
+		case b[0] < 0x80:
+			return Key{Type: keyRune, Rune: rune(b[0])}, 1, true
 		default:
-			n := utf8SeqLen(b)
-			buf := make([]byte, n)
-			buf[0] = b
-			if n > 1 {
-				if _, err := io.ReadFull(br, buf[1:]); err != nil {
-					return
+			n := utf8SeqLen(b[0])
+			if len(b) < n {
+				if nb := more(20 * time.Millisecond); nb != nil {
+					b = nb
+					continue
 				}
+				return Key{}, 1, false
 			}
-			r, _ := utf8.DecodeRune(buf)
-			if !emit(Key{Type: keyRune, Rune: r}) {
-				return
+			r, size := utf8.DecodeRune(b[:n])
+			if r == utf8.RuneError && size <= 1 {
+				return Key{}, 1, false
+			}
+			return Key{Type: keyRune, Rune: r}, n, true
+		}
+	}
+}
+
+// decodePaste consumes a bracketed paste. The pasted text may arrive in many
+// reads; it ends at ESC[201~. A missing terminator (truncated paste, terminal
+// without bracketed paste end) is treated as the end of the paste after a
+// short idle period, so the UI can never hang on it.
+func decodePaste(b []byte, more func(time.Duration) []byte, paused func() bool) (Key, int, bool) {
+	start := len(pasteStartSeq)
+	for {
+		content := b[start:]
+		if idx := bytes.Index(content, []byte(pasteEndSeq)); idx >= 0 {
+			return Key{Type: keyPaste, Paste: string(content[:idx])}, start + idx + len(pasteEndSeq), true
+		}
+		if len(b) > maxPasteBytes {
+			return Key{Type: keyPaste, Paste: string(content)}, len(b), true
+		}
+		if paused() {
+			return Key{}, 0, false
+		}
+		if nb := more(400 * time.Millisecond); nb != nil {
+			b = nb
+			continue
+		}
+		text := content
+		// Do not insert a partial ESC[201~ sequence at the end.
+		for i := len(pasteEndSeq) - 1; i > 0; i-- {
+			if bytes.HasSuffix(text, []byte(pasteEndSeq[:i])) {
+				text = text[:len(text)-i]
+				break
 			}
 		}
+		return Key{Type: keyPaste, Paste: string(text)}, len(b), true
 	}
 }
 
@@ -151,37 +239,6 @@ func utf8SeqLen(b byte) int {
 		return 2
 	default:
 		return 1
-	}
-}
-
-func readPaste(br *bufio.Reader) (string, bool) {
-	var text []byte
-	for {
-		b, err := br.ReadByte()
-		if err != nil {
-			return string(text), true
-		}
-		if b == 0x1b {
-			// Expect "[201~"
-			rest := make([]byte, 0, 4)
-			for len(rest) < 4 {
-				c, err := br.ReadByte()
-				if err != nil {
-					break
-				}
-				rest = append(rest, c)
-				if c == '~' {
-					break
-				}
-			}
-			if string(rest) == "[201~" {
-				return string(text), true
-			}
-			text = append(text, 0x1b)
-			text = append(text, rest...)
-			continue
-		}
-		text = append(text, b)
 	}
 }
 
