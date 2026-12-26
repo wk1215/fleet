@@ -190,6 +190,7 @@ func cmdShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Printf("版本:     %s\n", version.Version)
 	fmt.Printf("配置:     %s\n", path)
 	fmt.Printf("名称:     %s\n", cfg.Name)
 	fmt.Printf("监听:     %s\n", cfg.Listen)

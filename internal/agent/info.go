@@ -22,6 +22,7 @@ func (s *Server) collectInfo() proto.Info {
 		Arch:         runtime.GOARCH,
 		CPUCores:     runtime.NumCPU(),
 		AgentVersion: version.Version,
+		Capabilities: []string{"os_detail", "gpu"},
 		AgentStarted: s.started,
 		SSHPort:      s.cfg.SSHPort,
 		Tags:         s.cfg.Tags,

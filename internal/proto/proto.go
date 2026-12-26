@@ -52,6 +52,7 @@ type Info struct {
 	GPUs         []GPU     `json:"gpus,omitempty"`
 	IPs          []string  `json:"ips,omitempty"`
 	AgentVersion string    `json:"agent_version"`
+	Capabilities []string  `json:"capabilities,omitempty"`
 	AgentStarted time.Time `json:"agent_started"`
 	SSHPort      int       `json:"ssh_port"`
 	Tags         []string  `json:"tags,omitempty"`

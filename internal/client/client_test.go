@@ -237,6 +237,31 @@ func TestGPUHelpers(t *testing.T) {
 	}
 }
 
+func TestSupportsDetails(t *testing.T) {
+	if SupportsDetails(nil) {
+		t.Error("nil info should not support details")
+	}
+	if SupportsDetails(&proto.Info{AgentVersion: "0.2.0"}) {
+		t.Error("old agents without capabilities should not support details")
+	}
+	if !SupportsDetails(&proto.Info{Capabilities: []string{"gpu"}}) {
+		t.Error("gpu capability should be detected")
+	}
+	if !SupportsDetails(&proto.Info{Capabilities: []string{"os_detail"}}) {
+		t.Error("os_detail capability should be detected")
+	}
+	// Transitional 0.1.0 agents that already report Windows version/GPU.
+	if !SupportsDetails(&proto.Info{OS: "windows", Platform: "Windows 11 Pro 22H2 (22621.4317)"}) {
+		t.Error("detailed Windows platform should imply support")
+	}
+	if !SupportsDetails(&proto.Info{GPUs: []proto.GPU{{Name: "RTX 2060", Count: 1}}}) {
+		t.Error("reported GPUs should imply support")
+	}
+	if SupportsDetails(&proto.Info{OS: "windows", Platform: "windows"}) {
+		t.Error("plain windows platform should not imply support")
+	}
+}
+
 func TestShortOS(t *testing.T) {
 	cases := []struct{ platform, osName, want string }{
 		{"Windows 11 Pro 23H2 (22631.4890)", "windows", "Win11 Pro 23H2"},

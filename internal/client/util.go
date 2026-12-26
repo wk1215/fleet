@@ -45,6 +45,29 @@ func HumanVRAM(bytes uint64) string {
 	return HumanBytes(bytes)
 }
 
+// SupportsDetails reports whether an agent advertises the extended host
+// details (OS version and GPU/VRAM). Agents older than 0.2.0 do not send
+// capabilities.
+func SupportsDetails(info *proto.Info) bool {
+	if info == nil {
+		return false
+	}
+	for _, c := range info.Capabilities {
+		if c == "gpu" || c == "os_detail" {
+			return true
+		}
+	}
+	// Transitional 0.1.0 builds already shipped OS/GPU fields before the
+	// capabilities handshake existed.
+	if len(info.GPUs) > 0 {
+		return true
+	}
+	if info.OS == "windows" && info.Platform != "" && info.Platform != "windows" {
+		return true
+	}
+	return false
+}
+
 // GPUModel formats one aggregated GPU entry, e.g. "2× RTX 4090 (24 GB)".
 func GPUModel(g proto.GPU) string {
 	count := g.Count

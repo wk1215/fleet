@@ -399,9 +399,12 @@ func (t *tui) hostRow(hs *hostState, selected bool, l layout) line {
 	if l.showGPU {
 		gpu, gst := "", stPlain
 		if info != nil {
-			if len(info.GPUs) == 0 {
+			switch {
+			case !SupportsDetails(info):
+				gpu, gst = "旧版 agent", stYellow
+			case len(info.GPUs) == 0:
 				gpu, gst = "无", stGray
-			} else {
+			default:
 				gpu, gst = GPUSummaryWidth(info.GPUs, l.gpuW), stCyan
 			}
 		}
@@ -765,7 +768,13 @@ func (t *tui) detailLines() []line {
 		if len(info.IPs) > 0 {
 			kv("IP", strings.Join(info.IPs, ", "), stPlain)
 		}
-		kv("Agent", fmt.Sprintf("%s · 启动于 %s", info.AgentVersion, info.AgentStarted.Local().Format("2006-01-02 15:04")), stPlain)
+		agentText := fmt.Sprintf("%s · 启动于 %s", info.AgentVersion, info.AgentStarted.Local().Format("2006-01-02 15:04"))
+		agentSt := stPlain
+		if !SupportsDetails(info) {
+			agentText = fmt.Sprintf("%s（旧版，不支持系统版本/GPU 详情）· 启动于 %s", info.AgentVersion, info.AgentStarted.Local().Format("2006-01-02 15:04"))
+			agentSt = stYellow
+		}
+		kv("Agent", agentText, agentSt)
 		kv("服务端时间", info.ServerTime.Local().Format("2006-01-02 15:04:05"), stPlain)
 	}
 	kv("标签", joinOr(hs.host.Tags, "（无）"), stPlain)

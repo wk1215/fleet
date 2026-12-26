@@ -163,6 +163,9 @@ func TestHandlerAuthAndTransfer(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || info.Hostname == "" || info.OS == "" {
 		t.Fatalf("info: status %d info=%+v", resp.StatusCode, info)
 	}
+	if len(info.Capabilities) == 0 {
+		t.Errorf("info should advertise capabilities: %+v", info)
+	}
 }
 
 func TestInitIdempotent(t *testing.T) {

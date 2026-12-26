@@ -150,7 +150,7 @@ func cmdList(cfg *client.Config, args []string) error {
 		return enc.Encode(rows)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tSTATUS\tLATENCY\tADDR\tHOSTNAME\tOS\tGPU\tLOAD\tMEM\tUPTIME")
+	fmt.Fprintln(w, "NAME\tSTATUS\tLATENCY\tADDR\tHOSTNAME\tOS\tGPU\tLOAD\tMEM\tUPTIME\tAGENT")
 	var errs []string
 	shown := 0
 	for i, h := range cfg.Hosts {
@@ -163,19 +163,22 @@ func cmdList(cfg *client.Config, args []string) error {
 			info := p.Info
 			osName := client.ShortOS(info.Platform, info.OS)
 			gpu := client.GPUSummaryWidth(info.GPUs, 40)
-			if gpu == "" {
+			switch {
+			case !client.SupportsDetails(info):
+				gpu = "旧版 agent"
+			case gpu == "":
 				gpu = "无"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.2f\t%s\t%s\n",
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.2f\t%s\t%s\t%s\n",
 				h.Name, "online", client.Latency(p.Latency), h.Addr, info.Hostname,
-				client.Trim(osName, 26), gpu, info.Load1, client.MemPct(info.MemUsed, info.MemTotal), client.HumanUptime(info.UptimeSec))
+				client.Trim(osName, 26), gpu, info.Load1, client.MemPct(info.MemUsed, info.MemTotal), client.HumanUptime(info.UptimeSec), info.AgentVersion)
 		} else {
 			status := "offline"
 			if p.Denied {
 				status = "denied"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				h.Name, status, "-", h.Addr, "-", "-", "-", "-", "-", "-")
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				h.Name, status, "-", h.Addr, "-", "-", "-", "-", "-", "-", "-")
 			errs = append(errs, fmt.Sprintf("%s: %s", h.Name, p.Err))
 		}
 	}

@@ -1,4 +1,4 @@
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
 GO ?= go
 BIN := bin
 LDFLAGS := -s -w -X fleet/internal/version.Version=$(VERSION)

@@ -151,7 +151,7 @@ fleet cp home:/var/log/syslog ./      # 下载
 ## TUI
 
 ```
- fleet v0.1.0  │  4 台主机  ● 1 在线  ○ 3 离线  │  2026-12-26 11:45:33
+ fleet v0.2.0  │  4 台主机  ● 1 在线  ○ 3 离线  │  2026-12-26 11:45:33
   名称           地址                     延迟 系统               显卡                           负载    内存  运行
 ✖ badfp          127.0.0.1:17443             -
 ○ dead           127.0.0.1:1                 -
@@ -193,7 +193,7 @@ fleet cp home:/var/log/syslog ./      # 下载
 ## CLI
 
 ```text
-fleet ls [--json] [--offline]     探测并输出表格 / JSON
+fleet ls [--json] [--offline]     探测并输出表格 / JSON（末尾 AGENT 列为 agent 版本）
 fleet ping [name...]              在线状态与延迟（有离线主机时退出码 1）
 fleet info <name>                 完整主机信息（JSON）
 fleet ssh <name> [-- cmd...]      登录或执行远程命令
@@ -214,6 +214,18 @@ fleet add / edit / rm / hosts     主机管理
 - agent 启动时采集一次，之后每 60 秒刷新；`nvidia-smi` 不存在时回退到 `/proc/driver/nvidia`（只有型号，没有显存）。
 - 表格列宽不足时优先保留显存括号，自动缩短型号：`RTX 4060 Laptop GPU (8 GB)` → `RTX 4060 (8 GB)`。
 - 列表里 `无` 表示在线但未检测到 GPU；离线主机显示 `-`。
+
+## 版本与兼容性
+
+- 当前版本 **0.2.0**：新增精确系统版本、GPU/显存，以及 `capabilities` 能力声明。
+- 新版 agent 在 `/v1/info` 中返回 `"capabilities": ["os_detail", "gpu"]`；0.1.0 旧版 agent 没有该字段。
+- 客户端按能力判断：
+  - 旧版 agent 的“显卡”列显示 `旧版 agent`，详情页 `Agent` 一行提示“旧版，不支持系统版本/GPU 详情”；
+  - `fleet ls` 末尾的 `AGENT` 列显示具体 agent 版本（如 `0.1.0` / `0.2.0`）；
+  - 新版 agent 即使没有 GPU 也会显示 `无`，可与旧版区分。
+- 升级其他主机只需替换 agent 二进制并重启服务，**不需要重新 `fleet add`**，token、证书、指纹都不变。
+- 其他笔记本要显示 GPU/系统版本列，需要更新 `fleet` 客户端二进制（`hosts.json` 不用改）。
+- 查看版本：`fleet --version`、`fleetd version`、`fleet info <host> | jq .agent_version`。
 
 ## 速度是怎么做到的
 
