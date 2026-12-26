@@ -1,5 +1,7 @@
 # fleet — 多主机快速管理工具
 
+[![ci](https://github.com/wk1215/fleet/actions/workflows/ci.yml/badge.svg)](https://github.com/wk1215/fleet/actions/workflows/ci.yml)
+
 一个极轻量的多服务器管理工具：每台主机跑一个 `fleetd` agent，笔记本上用 `fleet` 客户端查看在线状态、主机信息，一键 SSH 登录，并通过 agent 的 TLS 通道快速上传/下载文件。
 
 - **单文件、零依赖**：服务端和客户端都是静态编译的 Go 二进制（约 7 MB，agent 运行内存 ~3 MB）
@@ -62,6 +64,8 @@ make dist             # Linux/macOS/Windows × amd64/arm64
 ```
 
 需要 Go 1.26+（本机已安装在 `~/.local/go`）。产物全部静态链接，直接拷贝即可运行。
+
+CI 在每次 push 到 `main` 时自动执行 `go vet` / `go test` 并交叉编译全部平台；打 `v*` tag 会自动创建 GitHub Release 并附上二进制和 `SHA256SUMS`。
 
 ### 2. 在每台被管理主机上安装 agent
 

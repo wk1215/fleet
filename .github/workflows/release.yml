@@ -20,7 +20,7 @@ jobs:
       - name: Test
         run: go test ./...
       - name: Build release binaries
-        run: make dist VERSION="${GITHUB_REF_NAME}"
+        run: make dist VERSION="${GITHUB_REF_NAME#v}"
       - name: Checksums
         run: (cd bin && sha256sum * > SHA256SUMS)
       - name: Publish GitHub release
