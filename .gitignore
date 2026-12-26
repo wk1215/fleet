@@ -1,0 +1,16 @@
+# build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# local test artifacts
+*.log
+*.tmp
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
