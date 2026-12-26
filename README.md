@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-agent.ps1 `
   -Name office-pc
 ```
 
-脚本会注册 `FleetAgent` 服务（LocalSystem，开机自启、失败自动重启）、添加防火墙规则，并打印 token / 指纹。服务日志写入 `C:\ProgramData\fleet\fleetd.log`。
+脚本会注册 `FleetAgent` 服务（LocalSystem，开机自启、失败自动重启）、添加防火墙规则，并把 Windows OpenSSH 默认 shell 设为 PowerShell，然后打印 token / 指纹。服务日志写入 `C:\ProgramData\fleet\fleetd.log`。
 
 > 端口：默认 TCP 7443。云主机需在安全组放行；Linux 可用 `sudo ufw allow 7443/tcp`。
 > 不想暴露公网时，可只监听 WireGuard/Tailscale 内网地址：`--listen 10.8.0.2:7443`。
@@ -147,6 +147,7 @@ fleet cp home:/var/log/syslog ./      # 下载
 > SSH 免密：`fleet` 调用系统 ssh，请确保笔记本的公钥已加入目标主机的
 > `~/.ssh/authorized_keys`（`ssh-copy-id wk@192.168.1.10`）。
 > 没配免密也能用，只是首次会提示输入密码。
+> Windows 主机请用 `install-agent.ps1` 安装，脚本会把 OpenSSH 默认 shell 设为 PowerShell；否则远程登录会进入 `cmd.exe`。
 
 ## TUI
 

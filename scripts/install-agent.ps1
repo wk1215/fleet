@@ -68,6 +68,19 @@ if (-not (Get-NetFirewallRule -DisplayName "Fleet Agent" -ErrorAction SilentlyCo
     New-NetFirewallRule -DisplayName "Fleet Agent" -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow -Profile Any | Out-Null
 }
 
+# Windows OpenSSH defaults to cmd.exe, which cannot run many common commands.
+# Point interactive and remote SSH sessions at Windows PowerShell.
+$sshReg = "HKLM:\SOFTWARE\OpenSSH"
+if (-not (Test-Path $sshReg)) {
+    New-Item -Path $sshReg -Force | Out-Null
+}
+$powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+New-ItemProperty -Path $sshReg -Name DefaultShell -Value $powershell -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $sshReg -Name DefaultShellCommandOption -Value "-Command" -PropertyType String -Force | Out-Null
+if (Get-Service -Name sshd -ErrorAction SilentlyContinue) {
+    Restart-Service -Name sshd -Force
+}
+
 Write-Host ""
 Write-Host "================ agent installed ================"
 & $binPath show -config $Config
