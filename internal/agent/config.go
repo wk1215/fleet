@@ -22,21 +22,24 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"fleet/internal/proto"
 )
 
 // Config is the on-disk agent configuration.
 type Config struct {
-	Listen         string   `json:"listen"`
-	Token          string   `json:"token"`
-	CertFile       string   `json:"cert"`
-	KeyFile        string   `json:"key"`
-	Root           string   `json:"root"`
-	Name           string   `json:"name"`
-	Tags           []string `json:"tags,omitempty"`
-	SSHPort        int      `json:"ssh_port"`
-	AllowedIPs     []string `json:"allowed_ips,omitempty"`
-	MaxUploadBytes int64    `json:"max_upload_bytes,omitempty"`
-	Verbose        bool     `json:"verbose,omitempty"`
+	Listen         string             `json:"listen"`
+	Token          string             `json:"token"`
+	CertFile       string             `json:"cert"`
+	KeyFile        string             `json:"key"`
+	Root           string             `json:"root"`
+	Name           string             `json:"name"`
+	Tags           []string           `json:"tags,omitempty"`
+	SSHPort        int                `json:"ssh_port"`
+	AllowedIPs     []string           `json:"allowed_ips,omitempty"`
+	MaxUploadBytes int64              `json:"max_upload_bytes,omitempty"`
+	Verbose        bool               `json:"verbose,omitempty"`
+	Relay          *proto.RelayConfig `json:"relay,omitempty"`
 }
 
 // DefaultConfigPath returns $FLEETD_CONFIG or <user config dir>/fleet/fleetd.json.
@@ -91,6 +94,26 @@ func (c *Config) applyDefaults(configPath string) {
 	if c.KeyFile == "" {
 		c.KeyFile = filepath.Join(filepath.Dir(configPath), "server.key")
 	}
+	if c.Relay != nil {
+		c.Relay.Addr = normalizeRelayAddr(c.Relay.Addr)
+	}
+}
+
+func normalizeRelayAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	if ip := net.ParseIP(addr); ip != nil && strings.Contains(addr, ":") {
+		return "[" + addr + "]:7443"
+	}
+	if strings.Contains(addr, ":") && strings.Count(addr, ":") > 1 {
+		return addr
+	}
+	return addr + ":7443"
 }
 
 // SaveConfig writes the config atomically with 0600 permissions.
@@ -111,13 +134,16 @@ func SaveConfig(path string, c *Config) error {
 
 // InitOptions drives `fleetd init`.
 type InitOptions struct {
-	ConfigPath string
-	Listen     string
-	Root       string
-	Name       string
-	Tags       []string
-	SSHPort    int
-	ResetToken bool
+	ConfigPath       string
+	Listen           string
+	Root             string
+	Name             string
+	Tags             []string
+	SSHPort          int
+	ResetToken       bool
+	RelayAddr        string
+	RelayToken       string
+	RelayFingerprint string
 }
 
 // Init creates or updates an agent configuration, its shared token and the
@@ -153,7 +179,26 @@ func Init(o InitOptions) (*Config, error) {
 	if o.SSHPort > 0 {
 		c.SSHPort = o.SSHPort
 	}
+	if o.RelayAddr != "" || o.RelayToken != "" || o.RelayFingerprint != "" {
+		r := c.Relay
+		if r == nil {
+			r = &proto.RelayConfig{}
+		}
+		if o.RelayAddr != "" {
+			r.Addr = o.RelayAddr
+		}
+		if o.RelayToken != "" {
+			r.Token = o.RelayToken
+		}
+		if o.RelayFingerprint != "" {
+			r.Fingerprint = o.RelayFingerprint
+		}
+		c.Relay = r
+	}
 	c.applyDefaults(path)
+	if c.Relay != nil && (c.Relay.Addr == "" || c.Relay.Token == "" || c.Relay.Fingerprint == "") {
+		return nil, errors.New("relay requires addr, token and fingerprint")
+	}
 
 	if c.Token == "" || o.ResetToken {
 		tok, err := randomToken()

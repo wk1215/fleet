@@ -779,6 +779,9 @@ func (t *tui) detailLines() []line {
 	}
 	kv("标签", joinOr(hs.host.Tags, "（无）"), stPlain)
 	kv("SSH", DescribeSSH(t.cfg, &hs.host), stCyan)
+	if hs.host.Relay != nil {
+		kv("Relay", hs.host.Relay.Addr, stCyan)
+	}
 	kv("指纹", orDefault(hs.host.Fingerprint, "未固定（首次连接自动固定）"), stPlain)
 	kv("令牌", maskToken(hs.host.Token), stDim)
 	if hs.host.Note != "" {

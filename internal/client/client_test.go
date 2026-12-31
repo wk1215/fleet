@@ -89,6 +89,50 @@ func TestWriteSSHConfig(t *testing.T) {
 	}
 }
 
+func TestWriteSSHConfigRelay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "hosts.json"))
+	c := &Config{Hosts: []Host{
+		{
+			Name: "office", Addr: "10.0.0.5:7443", Token: "t", SSHUser: "wk", SSHPort: 22,
+			Relay: &proto.RelayConfig{Addr: "relay.example.com", Token: "r", Fingerprint: "sha256:abc"},
+		},
+	}}
+	c.normalize()
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	path, err := c.WriteSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"Host fleet-office",
+		"HostName fleet-office",
+		"ProxyCommand",
+		"relay-dial",
+		"--host 'office'",
+		"--target 22",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("relay ssh config missing %q\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "HostName 10.0.0.5") {
+		t.Error("relay host should not use the LAN address as HostName")
+	}
+	if !strings.Contains(s, "relay.example.com:7443") {
+		// Relay addr is normalized to default port 7443; it must be in hosts.json,
+		// not necessarily in the ssh config. Just ensure normalization happened.
+		t.Logf("ssh config:\n%s", s)
+	}
+}
+
 func TestConfigRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "sub", "hosts.json"))

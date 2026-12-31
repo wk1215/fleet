@@ -1,4 +1,4 @@
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 GO ?= go
 BIN := bin
 LDFLAGS := -s -w -X fleet/internal/version.Version=$(VERSION)
@@ -11,7 +11,8 @@ build:
 	@mkdir -p $(BIN)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleet ./cmd/fleet
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleetd ./cmd/fleetd
-	@ls -lh $(BIN)/fleet $(BIN)/fleetd
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleet-relay ./cmd/fleet-relay
+	@ls -lh $(BIN)/fleet $(BIN)/fleetd $(BIN)/fleet-relay
 
 dist:
 	@mkdir -p $(BIN)
@@ -21,6 +22,7 @@ dist:
 	    echo "building $$os/$$arch"; \
 	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleet-$$os-$$arch$$ext ./cmd/fleet || exit 1; \
 	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleetd-$$os-$$arch$$ext ./cmd/fleetd || exit 1; \
+	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)/fleet-relay-$$os-$$arch$$ext ./cmd/fleet-relay || exit 1; \
 	  done; \
 	done
 	@ls -lh $(BIN)

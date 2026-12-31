@@ -12,6 +12,9 @@ LISTEN="0.0.0.0:7443"
 ROOT=""
 NAME=""
 SSH_PORT="22"
+RELAY_ADDR=""
+RELAY_TOKEN=""
+RELAY_FP=""
 SERVICE_USER="${SUDO_USER:-$(id -un)}"
 PREFIX="/usr/local/bin"
 CONFIG="/etc/fleet/fleetd.json"
@@ -26,6 +29,9 @@ Usage: sudo install-agent.sh [options]
   --root DIR       file transfer root (default: home of the service user)
   --name NAME      display name (default: short hostname)
   --ssh-port PORT  SSH port advertised to clients (default 22)
+  --relay-addr ADDR        fleet-relay address host:port (optional, for NAT traversal)
+  --relay-token TOKEN      fleet-relay token
+  --relay-fingerprint FP   fleet-relay certificate fingerprint
   --user USER      run the agent as this user (default: $SUDO_USER)
   --config PATH    config path (default /etc/fleet/fleetd.json)
   --prefix DIR     binary directory (default /usr/local/bin)
@@ -40,6 +46,9 @@ while [[ $# -gt 0 ]]; do
     --root) ROOT="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --ssh-port) SSH_PORT="$2"; shift 2 ;;
+    --relay-addr) RELAY_ADDR="$2"; shift 2 ;;
+    --relay-token) RELAY_TOKEN="$2"; shift 2 ;;
+    --relay-fingerprint) RELAY_FP="$2"; shift 2 ;;
     --user) SERVICE_USER="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --prefix) PREFIX="$2"; shift 2 ;;
@@ -88,7 +97,11 @@ mkdir -p "$CONF_DIR"
 chmod 755 "$CONF_DIR"
 
 # init is idempotent: it keeps an existing token and certificates.
-"$PREFIX/fleetd" init -config "$CONFIG" -listen "$LISTEN" -root "$ROOT" -name "$NAME" -ssh-port "$SSH_PORT"
+INIT_ARGS=(-config "$CONFIG" -listen "$LISTEN" -root "$ROOT" -name "$NAME" -ssh-port "$SSH_PORT")
+if [[ -n "$RELAY_ADDR" ]]; then
+  INIT_ARGS+=(-relay-addr "$RELAY_ADDR" -relay-token "$RELAY_TOKEN" -relay-fingerprint "$RELAY_FP")
+fi
+"$PREFIX/fleetd" init "${INIT_ARGS[@]}"
 
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$CONF_DIR"
 chmod 700 "$CONF_DIR"

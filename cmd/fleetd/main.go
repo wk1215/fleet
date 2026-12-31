@@ -75,6 +75,9 @@ func cmdInit(args []string) error {
 	tags := fs.String("tags", "", "comma separated tags")
 	sshPort := fs.Int("ssh-port", 0, "SSH port")
 	reset := fs.Bool("reset-token", false, "rotate the shared token")
+	relayAddr := fs.String("relay-addr", "", "fleet-relay address host:port (NAT traversal)")
+	relayToken := fs.String("relay-token", "", "fleet-relay token")
+	relayFP := fs.String("relay-fingerprint", "", "fleet-relay certificate fingerprint")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -83,13 +86,16 @@ func cmdInit(args []string) error {
 		path = agent.DefaultConfigPath()
 	}
 	opts := agent.InitOptions{
-		ConfigPath: path,
-		Listen:     *listen,
-		Root:       *root,
-		Name:       *name,
-		Tags:       splitCSV(*tags),
-		SSHPort:    *sshPort,
-		ResetToken: *reset,
+		ConfigPath:       path,
+		Listen:           *listen,
+		Root:             *root,
+		Name:             *name,
+		Tags:             splitCSV(*tags),
+		SSHPort:          *sshPort,
+		ResetToken:       *reset,
+		RelayAddr:        *relayAddr,
+		RelayToken:       *relayToken,
+		RelayFingerprint: *relayFP,
 	}
 	cfg, err := agent.Init(opts)
 	if err != nil {
@@ -105,6 +111,9 @@ func cmdInit(args []string) error {
 	fmt.Printf("主机名称:   %s\n", cfg.Name)
 	fmt.Printf("令牌:       %s\n", cfg.Token)
 	fmt.Printf("证书指纹:   %s\n", fp)
+	if cfg.Relay != nil {
+		fmt.Printf("Relay:      %s (token %s, fingerprint %s)\n", cfg.Relay.Addr, cfg.Relay.Token, cfg.Relay.Fingerprint)
+	}
 	fmt.Println()
 	fmt.Println("启动服务端:")
 	fmt.Printf("  fleetd run -config %s\n", path)
@@ -197,6 +206,9 @@ func cmdShow(args []string) error {
 	fmt.Printf("根目录:   %s\n", cfg.Root)
 	fmt.Printf("令牌:     %s\n", cfg.Token)
 	fmt.Printf("指纹:     %s\n", fp)
+	if cfg.Relay != nil {
+		fmt.Printf("Relay:    %s\n", cfg.Relay.Addr)
+	}
 	fmt.Println()
 	fmt.Println("客户端添加命令（将 <IP>、<SSH用户名> 替换为本机实际值）:")
 	fmt.Printf("  fleet add --name %s --addr <IP>:%s --token %s --user <SSH用户名> --fingerprint %s\n",

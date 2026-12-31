@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -43,6 +45,8 @@ func run(args []string) error {
 		return cmdInfo(cfg, args[1:])
 	case "ssh":
 		return cmdSSH(cfg, args[1:])
+	case "relay-dial":
+		return cmdRelayDial(args[1:])
 	case "cp":
 		return cmdCp(cfg, args[1:])
 	case "add":
@@ -91,12 +95,18 @@ Add flags:
   --note TEXT        note
   --fingerprint FP   pin the agent certificate (optional; TOFU otherwise)
   --timeout MS       probe timeout in milliseconds (default 1500)
+  --relay-addr ADDR        fleet-relay address host:port (for NAT traversal)
+  --relay-token TOKEN      fleet-relay token
+  --relay-fingerprint FP   fleet-relay certificate fingerprint
 
 Examples:
   fleet add --name home --addr 192.168.1.10:7443 --token <token> --user wk
   fleet ssh home -- uptime
   fleet cp ./app.tar.gz home:~/app/
   fleet cp home:/var/log/syslog ./syslog
+  # cross-network via relay (--name must equal the agent's name):
+  fleet add --name office --addr 10.0.0.5:7443 --token <agent-token> --user wk \
+    --relay-addr relay.example.com:7443 --relay-token <relay-token> --relay-fingerprint sha256:...
 `, version.Version)
 }
 
@@ -263,6 +273,58 @@ func cmdSSH(cfg *client.Config, args []string) error {
 	return client.ExecSSH(cfg, h, cmd)
 }
 
+// cmdRelayDial is the ProxyCommand backend used by ssh for relay hosts. It
+// must keep stdout clean (only tunnel bytes); errors go to stderr via main.
+func cmdRelayDial(args []string) error {
+	fs := flag.NewFlagSet("relay-dial", flag.ExitOnError)
+	config := fs.String("config", "", "config file")
+	host := fs.String("host", "", "host name")
+	target := fs.String("target", "", "target port on the agent host")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *host == "" {
+		return fmt.Errorf("usage: fleet relay-dial --host <name> [--target 22] [--config hosts.json]")
+	}
+	path := *config
+	if path == "" {
+		path = client.ConfigPath()
+	}
+	cfg, err := client.LoadConfigPath(path)
+	if err != nil {
+		return err
+	}
+	h, err := cfg.Find(*host)
+	if err != nil {
+		return err
+	}
+	if h.Relay == nil {
+		return fmt.Errorf("host %s has no relay configured", h.Name)
+	}
+	t := *target
+	if t == "" {
+		t = strconv.Itoa(h.SSHPort)
+	}
+	conn, err := client.DialRelayTunnel(context.Background(), *h.Relay, h.Name, t, 8*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(conn, os.Stdin)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(os.Stdout, conn)
+		done <- struct{}{}
+	}()
+	<-done
+	_ = conn.Close()
+	<-done
+	return nil
+}
+
 func cmdCp(cfg *client.Config, args []string) error {
 	if len(args) != 2 {
 		return fmt.Errorf("usage: fleet cp <local> <name:path>  |  fleet cp <name:path> <local>")
@@ -363,6 +425,9 @@ func cmdAdd(cfg *client.Config, args []string) error {
 	note := fs.String("note", "", "note")
 	fp := fs.String("fingerprint", "", "pinned certificate fingerprint")
 	timeout := fs.Int("timeout", 1500, "probe timeout in ms")
+	relayAddr := fs.String("relay-addr", "", "fleet-relay address host:port (NAT traversal)")
+	relayToken := fs.String("relay-token", "", "fleet-relay token")
+	relayFP := fs.String("relay-fingerprint", "", "fleet-relay certificate fingerprint")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -389,6 +454,16 @@ func cmdAdd(cfg *client.Config, args []string) error {
 	}
 	if h.TimeoutMS < 100 {
 		h.TimeoutMS = 100
+	}
+	if strings.TrimSpace(*relayAddr) != "" {
+		if strings.TrimSpace(*relayToken) == "" || strings.TrimSpace(*relayFP) == "" {
+			return fmt.Errorf("--relay-addr requires --relay-token and --relay-fingerprint")
+		}
+		h.Relay = &proto.RelayConfig{
+			Addr:        client.NormalizeAddr(*relayAddr),
+			Token:       strings.TrimSpace(*relayToken),
+			Fingerprint: strings.TrimSpace(*relayFP),
+		}
 	}
 	c := client.NewClient(h)
 	p := c.Probe(context.Background())
@@ -445,6 +520,9 @@ func cmdEdit(cfg *client.Config, args []string) error {
 	note := fs.String("note", "", "note")
 	fp := fs.String("fingerprint", "", "pinned certificate fingerprint")
 	timeout := fs.Int("timeout", 0, "probe timeout in ms")
+	relayAddr := fs.String("relay-addr", "", "fleet-relay address host:port (empty disables relay)")
+	relayToken := fs.String("relay-token", "", "fleet-relay token")
+	relayFP := fs.String("relay-fingerprint", "", "fleet-relay certificate fingerprint")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -497,6 +575,32 @@ func cmdEdit(cfg *client.Config, args []string) error {
 		}
 		h.TimeoutMS = *timeout
 	}
+	if set["relay-addr"] || set["relay-token"] || set["relay-fingerprint"] {
+		r := h.Relay
+		if r == nil {
+			r = &proto.RelayConfig{}
+		} else {
+			cp := *r
+			r = &cp
+		}
+		if set["relay-addr"] {
+			r.Addr = client.NormalizeAddr(*relayAddr)
+		}
+		if set["relay-token"] {
+			r.Token = strings.TrimSpace(*relayToken)
+		}
+		if set["relay-fingerprint"] {
+			r.Fingerprint = strings.TrimSpace(*relayFP)
+		}
+		if r.Addr == "" {
+			h.Relay = nil
+		} else {
+			if r.Token == "" || r.Fingerprint == "" {
+				return fmt.Errorf("relay requires --relay-addr, --relay-token and --relay-fingerprint")
+			}
+			h.Relay = r
+		}
+	}
 	cfg.Hosts[idx] = h
 	c := client.NewClient(h)
 	p := c.Probe(context.Background())
@@ -539,13 +643,17 @@ func cmdHosts(cfg *client.Config) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tADDR\tSSH USER\tSSH PORT\tTAGS\tNOTE")
+	fmt.Fprintln(w, "NAME\tADDR\tSSH USER\tSSH PORT\tRELAY\tTAGS\tNOTE")
 	for _, h := range cfg.Hosts {
 		user := h.SSHUser
 		if user == "" {
 			user = "(current)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", h.Name, h.Addr, user, h.SSHPort, strings.Join(h.Tags, ","), h.Note)
+		relay := "-"
+		if h.Relay != nil {
+			relay = h.Relay.Addr
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", h.Name, h.Addr, user, h.SSHPort, relay, strings.Join(h.Tags, ","), h.Note)
 	}
 	return w.Flush()
 }

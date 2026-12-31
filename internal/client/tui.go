@@ -825,6 +825,27 @@ func (t *tui) cycleSort() {
 	t.setStatus("排序: " + label)
 }
 
+func relayAddrOf(r *proto.RelayConfig) string {
+	if r == nil {
+		return ""
+	}
+	return r.Addr
+}
+
+func relayTokenOf(r *proto.RelayConfig) string {
+	if r == nil {
+		return ""
+	}
+	return r.Token
+}
+
+func relayFPOf(r *proto.RelayConfig) string {
+	if r == nil {
+		return ""
+	}
+	return r.Fingerprint
+}
+
 func (t *tui) openForm(idx int) {
 	f := &form{editIndex: idx}
 	if idx >= 0 && idx < len(t.cfg.Hosts) {
@@ -839,6 +860,9 @@ func (t *tui) openForm(idx int) {
 			newFormField("SSH 端口", strconv.Itoa(h.SSHPort), "默认 22"),
 			newFormField("SSH 私钥", h.SSHKey, "可选，如 ~/.ssh/id_ed25519"),
 			newFormField("备注", h.Note, "可选"),
+			newFormField("Relay 地址", relayAddrOf(h.Relay), "可选，公网 relay，如 relay.example.com:7443"),
+			newFormField("Relay 令牌", relayTokenOf(h.Relay), "relay 令牌；不填则直连"),
+			newFormField("Relay 指纹", relayFPOf(h.Relay), "relay 证书指纹 sha256:..."),
 		}
 	} else {
 		f.title = "添加主机"
@@ -850,6 +874,9 @@ func (t *tui) openForm(idx int) {
 			newFormField("SSH 端口", "22", "默认 22"),
 			newFormField("SSH 私钥", "", "可选，如 ~/.ssh/id_ed25519"),
 			newFormField("备注", "", "可选"),
+			newFormField("Relay 地址", "", "可选，公网 relay，如 relay.example.com:7443"),
+			newFormField("Relay 令牌", "", "relay 令牌；不填则直连"),
+			newFormField("Relay 指纹", "", "relay 证书指纹 sha256:..."),
 		}
 	}
 	t.form = f
@@ -886,6 +913,9 @@ func (t *tui) submitForm() {
 	portStr := f.value(4)
 	key := f.value(5)
 	note := f.value(6)
+	relayAddr := NormalizeAddr(f.value(7))
+	relayToken := f.value(8)
+	relayFP := f.value(9)
 	if name == "" {
 		f.err = "名称不能为空"
 		return
@@ -896,6 +926,10 @@ func (t *tui) submitForm() {
 	}
 	if token == "" {
 		f.err = "令牌不能为空"
+		return
+	}
+	if relayAddr != "" && (relayToken == "" || relayFP == "") {
+		f.err = "配置 Relay 需要地址、Token 和指纹"
 		return
 	}
 	port := 22
@@ -916,6 +950,9 @@ func (t *tui) submitForm() {
 		SSHKey:    key,
 		Note:      note,
 		TimeoutMS: 1500,
+	}
+	if relayAddr != "" {
+		h.Relay = &proto.RelayConfig{Addr: relayAddr, Token: relayToken, Fingerprint: relayFP}
 	}
 	if f.editIndex >= 0 && f.editIndex < len(t.cfg.Hosts) {
 		old := t.cfg.Hosts[f.editIndex]

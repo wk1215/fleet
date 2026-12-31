@@ -40,6 +40,7 @@ SSH 层没有自己造轮子：直接调用系统 `ssh`，终端 resize、颜色
 - agent 默认监听 `0.0.0.0:7443`，一个端口同时承载信息查询和文件传输
 - SSH 登录不经过 agent，直接连主机 `sshd`，所以 agent 挂了也不影响 SSH
 - agent 以普通用户运行，文件根目录默认是该用户的 home；客户端路径被沙箱限制在根目录内（含符号链接逃逸检查）
+- 以上是**直连模式**（客户端能访问 agent 的 IP:7443）。跨 NAT/跨网络时加一台公网 `fleet-relay`，见下文“跨网络：fleet-relay”
 
 ## 实测性能（本机 loopback，仅作量级参考）
 
@@ -149,10 +150,90 @@ fleet cp home:/var/log/syslog ./      # 下载
 > 没配免密也能用，只是首次会提示输入密码。
 > Windows 主机请用 `install-agent.ps1` 安装，脚本会把 OpenSSH 默认 shell 设为 PowerShell；否则远程登录会进入 `cmd.exe`。
 
+## 跨网络：fleet-relay（NAT 穿透）
+
+直连模式要求客户端能访问 agent 的 `IP:7443`。如果公司主机和家里客户端都在各自 NAT 后面（电信/宽带没有公网 IP），互相不可达。`fleet-relay` 是可选组件：部署在一台有公网 IP 的 VPS 上，agent 和客户端都只发起**出站**连接。
+
+```
+公司主机 (NAT)  fleetd ──TLS──▶ fleet-relay (公网 VPS) ◀──TLS── fleet 客户端 (家)
+                                  │
+                                  └─ 按 host name 配对，转发到 agent 的 127.0.0.1:7443 / 22
+```
+
+- agent 启动时向 relay 建立 8 条空闲 TLS 连接（60 秒轮换），relay 按 agent 的 `name` 保存空闲连接
+- 客户端探测/文件传输：客户端连接 relay，请求 `host + target=7443`，relay 取一条空闲 agent 连接配对；之后客户端在隧道里做**端到端 TLS** 到 agent（token + 证书指纹不变）
+- 客户端 SSH：生成的 ssh 配置使用 `ProxyCommand fleet relay-dial --host <name> --target 22`，隧道打通后由客户端与 agent 的 `sshd` 端到端握手，不需要本地端口转发
+- relay 只转发 TCP 字节：看不到 agent TLS 内容、token、SSH 密钥；relay 自身有 TLS + 独立 relay token + 证书指纹
+- agent 只允许 relay 转发到自己的 agent 端口和 `ssh_port`，不能访问其他端口
+
+### 部署
+
+**1. 公网 VPS 上安装 relay**
+
+```bash
+sudo ./scripts/install-relay.sh --bin ./bin/fleet-relay-linux-amd64 --listen 0.0.0.0:7443
+```
+
+记下输出的 **relay 令牌** 和 **证书指纹**，并在云安全组/防火墙放行 TCP 7443。
+
+**2. 公司/家里主机的 agent 指向 relay**
+
+```bash
+sudo ./scripts/install-agent.sh --bin ./bin/fleetd-linux-amd64 --user wk \
+  --relay-addr <VPS公网IP>:7443 \
+  --relay-token <relay-token> \
+  --relay-fingerprint <relay-fingerprint>
+```
+
+Windows 管理员 PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-agent.ps1 `
+  -Bin .\bin\fleetd-windows-amd64.exe -Root "C:\Users\me" -Name office-pc `
+  -RelayAddr <VPS公网IP>:7443 -RelayToken <relay-token> -RelayFingerprint <relay-fingerprint>
+```
+
+> 只通过 relay 访问时，可把 agent 的 `listen` 改成 `127.0.0.1:7443`（不对外暴露 7443）；agent 仍然会主动连 relay。
+> 也可以直接编辑 `fleetd.json` 的 `relay` 字段，然后重启服务。
+
+**3. 客户端添加主机**
+
+```bash
+fleet add --name office-pc \
+  --addr 192.168.1.20:7443 \
+  --token <agent-token> \
+  --user wk \
+  --relay-addr <VPS公网IP>:7443 \
+  --relay-token <relay-token> \
+  --relay-fingerprint <relay-fingerprint>
+```
+
+- **`--name` 必须等于 agent 配置里的 `name`**（relay 用这个名字路由；默认是主机名）
+- `--addr` 仍然保留内网地址（用于确定 agent 端口）；relay 模式下实际拨号走 relay
+- 之后 `fleet ls` / `fleet ssh <name>` / `fleet cp` 全部走 relay，无需额外配置
+- TUI 里 `a`/`e` 表单最后三个字段可填 `Relay 地址`、`Relay Token`、`Relay 指纹`；`fleet hosts` 的 `RELAY` 列显示是否配置
+- 已有主机加 relay：`fleet edit <name> --relay-addr ... --relay-token ... --relay-fingerprint ...`；取消 relay：`fleet edit <name> --relay-addr ""`
+
+**4. 验证**
+
+```bash
+fleet ping office-pc
+fleet ssh office-pc -- 'hostname'
+```
+
+如果报 `host is not connected to the relay`，依次检查：agent 是否运行、agent 的 relay 地址/令牌/指纹、客户端 `--name` 是否与 agent 的 `name` 一致、VPS 安全组是否放行 7443。
+
+### 性能与安全
+
+- 延迟 ≈ 客户端→VPS + VPS→agent（多一跳），探测/SSH 仍是 1–2 个 RTT；大文件吞吐受 VPS 带宽限制
+- relay token 是共享密钥；泄露者能按 host 名建立隧道，但访问 agent API 仍需 agent token，SSH 仍需密钥/密码
+- relay 证书、agent 证书、SSH host key 三层独立固定，relay 无法中间人解密
+- relay 是单点：挂了则跨网络不可用；后续可扩展多 relay / P2P 打洞
+
 ## TUI
 
 ```
- fleet v0.2.0  │  4 台主机  ● 1 在线  ○ 3 离线  │  2026-12-26 11:45:33
+ fleet v0.3.0  │  4 台主机  ● 1 在线  ○ 3 离线  │  2026-12-26 11:45:33
   名称           地址                     延迟 系统               显卡                           负载    内存  运行
 ✖ badfp          127.0.0.1:17443             -
 ○ dead           127.0.0.1:1                 -
@@ -218,7 +299,7 @@ fleet add / edit / rm / hosts     主机管理
 
 ## 版本与兼容性
 
-- 当前版本 **0.2.0**：新增精确系统版本、GPU/显存，以及 `capabilities` 能力声明。
+- 当前版本 **0.3.0**：新增 `fleet-relay` 跨网络 NAT 穿透；保留 0.2.0 的精确系统版本、GPU/显存与 `capabilities` 能力声明。
 - 新版 agent 在 `/v1/info` 中返回 `"capabilities": ["os_detail", "gpu"]`；0.1.0 旧版 agent 没有该字段。
 - 客户端按能力判断：
   - 旧版 agent 的“显卡”列显示 `旧版 agent`，详情页 `Agent` 一行提示“旧版，不支持系统版本/GPU 详情”；
@@ -316,10 +397,12 @@ fleetd version
 ```
 cmd/fleet/          客户端入口（TUI + CLI）
 cmd/fleetd/         agent 入口
-internal/agent/     TLS 服务、信息采集、文件沙箱
-internal/client/    配置、探测、传输、SSH、TUI
-internal/proto/     协议类型
-scripts/            安装脚本（Linux / Windows）
+cmd/fleet-relay/    公网 relay 入口（NAT 穿透）
+internal/agent/     TLS 服务、信息采集、文件沙箱、relay 连接池
+internal/client/    配置、探测、传输、SSH、TUI、relay 拨号
+internal/relay/     relay 服务端（配对、转发）
+internal/proto/     协议类型、relay 控制帧
+scripts/            安装脚本（Linux / Windows / relay）
 ```
 
 ## 卸载
@@ -337,6 +420,11 @@ rm -rf ~/.config/fleet
 
 # 客户端
 rm ~/.local/bin/fleet
+
+# relay（VPS）
+sudo systemctl disable --now fleet-relay
+sudo rm /etc/systemd/system/fleet-relay.service /usr/local/bin/fleet-relay
+sudo rm -rf /etc/fleet-relay
 ```
 
 Windows：`Stop-Service FleetAgent; sc.exe delete FleetAgent`，删除 `C:\Program Files\Fleet` 和 `C:\ProgramData\fleet`。
@@ -345,5 +433,6 @@ Windows：`Stop-Service FleetAgent; sc.exe delete FleetAgent`，删除 `C:\Progr
 
 - 文件传输暂不支持目录（先打包成 tar/zip）；下一步可加 tar 流式上传、断点续传。
 - GPU 列表每 60 秒刷新，热插拔/换卡后最多延迟 1 分钟；NVIDIA 显存依赖 `nvidia-smi`。
-- 没有中心协调器：客户端直接连每台 agent；主机多时可在客户端配置里分组/标签。
-- 可扩展：端口转发（`ssh -L` 快捷方式）、Wake-on-LAN、mDNS 自动发现、agent 自更新、Web 面板。
+- 直连模式没有中心协调器；跨网络可用 `fleet-relay`（需要一台公网 VPS，多一跳延迟）。
+- relay 需要公网 VPS；relay 模式下客户端 `--name` 必须与 agent 的 `name` 一致；暂未做 P2P 打洞。
+- 可扩展：P2P 打洞、多 relay 高可用、端口转发（`ssh -L` 快捷方式）、Wake-on-LAN、mDNS 自动发现、agent 自更新、Web 面板。

@@ -58,7 +58,7 @@ func NewClient(h Host) *Client {
 			return nil
 		},
 	}
-	c.tr = &http.Transport{
+	tr := &http.Transport{
 		TLSClientConfig:       tlsCfg,
 		ForceAttemptHTTP2:     false,
 		DisableCompression:    true,
@@ -67,11 +67,18 @@ func NewClient(h Host) *Client {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: 5 * time.Second,
-		DialContext: (&net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
 	}
+	if h.Relay != nil {
+		relay := *h.Relay
+		hostName := h.Name
+		_, port := splitHostPort(h.Addr, "7443")
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialRelayTunnel(ctx, relay, hostName, port, timeout)
+		}
+	} else {
+		tr.DialContext = (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext
+	}
+	c.tr = tr
 	return c
 }
 

@@ -14,6 +14,9 @@ LISTEN="0.0.0.0:7443"
 ROOT="${HOME}"
 NAME=""
 SSH_PORT="22"
+RELAY_ADDR=""
+RELAY_TOKEN=""
+RELAY_FP=""
 PREFIX="${HOME}/.local/bin"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/fleet/fleetd.json"
 SERVICE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -28,6 +31,9 @@ Usage: install-agent-user.sh [options]
   --root DIR       file transfer root (default: $HOME)
   --name NAME      display name (default: short hostname)
   --ssh-port PORT  SSH port advertised to clients (default 22)
+  --relay-addr ADDR        fleet-relay address host:port (optional)
+  --relay-token TOKEN      fleet-relay token
+  --relay-fingerprint FP   fleet-relay certificate fingerprint
   --config PATH    config path (default ~/.config/fleet/fleetd.json)
   --prefix DIR     binary directory (default ~/.local/bin)
   -h, --help       show this help
@@ -41,6 +47,9 @@ while [[ $# -gt 0 ]]; do
     --root) ROOT="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --ssh-port) SSH_PORT="$2"; shift 2 ;;
+    --relay-addr) RELAY_ADDR="$2"; shift 2 ;;
+    --relay-token) RELAY_TOKEN="$2"; shift 2 ;;
+    --relay-fingerprint) RELAY_FP="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --prefix) PREFIX="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -63,7 +72,11 @@ mkdir -p "$PREFIX" "$(dirname "$CONFIG")" "$SERVICE_DIR"
 install -m 0755 "$BIN" "$PREFIX/fleetd"
 chmod 700 "$(dirname "$CONFIG")"
 
-"$PREFIX/fleetd" init -config "$CONFIG" -listen "$LISTEN" -root "$ROOT" -name "$NAME" -ssh-port "$SSH_PORT"
+INIT_ARGS=(-config "$CONFIG" -listen "$LISTEN" -root "$ROOT" -name "$NAME" -ssh-port "$SSH_PORT")
+if [[ -n "$RELAY_ADDR" ]]; then
+  INIT_ARGS+=(-relay-addr "$RELAY_ADDR" -relay-token "$RELAY_TOKEN" -relay-fingerprint "$RELAY_FP")
+fi
+"$PREFIX/fleetd" init "${INIT_ARGS[@]}"
 
 cat > "$SERVICE" <<EOF
 [Unit]

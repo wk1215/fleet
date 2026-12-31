@@ -17,6 +17,9 @@ param(
     [string]$Root = "$env:USERPROFILE",
     [string]$Name = $env:COMPUTERNAME,
     [int]$SSHPort = 22,
+    [string]$RelayAddr = "",
+    [string]$RelayToken = "",
+    [string]$RelayFingerprint = "",
     [string]$ServiceName = "FleetAgent",
     [string]$Config = "$env:ProgramData\fleet\fleetd.json",
     [string]$InstallDir = "$env:ProgramFiles\Fleet"
@@ -38,7 +41,11 @@ New-Item -ItemType Directory -Force -Path $InstallDir, $cfgDir | Out-Null
 Copy-Item -LiteralPath $Bin -Destination $binPath -Force
 
 # init is idempotent: existing token and certificates are preserved.
-& $binPath init -config $Config -listen $Listen -root $Root -name $Name -ssh-port $SSHPort
+$initArgs = @("init", "-config", $Config, "-listen", $Listen, "-root", $Root, "-name", $Name, "-ssh-port", "$SSHPort")
+if ($RelayAddr) {
+    $initArgs += @("-relay-addr", $RelayAddr, "-relay-token", $RelayToken, "-relay-fingerprint", $RelayFingerprint)
+}
+& $binPath @initArgs
 if ($LASTEXITCODE -ne 0) { throw "fleetd init failed" }
 
 # The service runs as SYSTEM, so restrict the config (token + key) to SYSTEM/Admins.
